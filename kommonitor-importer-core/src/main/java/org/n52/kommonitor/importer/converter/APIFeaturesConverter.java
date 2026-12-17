@@ -30,6 +30,7 @@ public class APIFeaturesConverter extends GeoJsonConverter {
     public Set<String> initSupportedDatasources() {
         Set<String> types = new HashSet<>();
         types.add(DataSourceType.TypeEnum.OGCAPI_FEATURES.getValue());
+        types.add(DataSourceType.TypeEnum.FILE.getValue());
         return types;
     }
 

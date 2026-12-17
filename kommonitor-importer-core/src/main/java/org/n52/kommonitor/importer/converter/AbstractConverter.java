@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public abstract class AbstractConverter implements InitializingBean, Converter {
 
+    public static final String PARAM_DATE_FORMAT = "DateFormat";
+
     protected final Logger LOG = LoggerFactory.getLogger(getClass());
 
     private String name;
@@ -205,7 +207,12 @@ public abstract class AbstractConverter implements InitializingBean, Converter {
         this.supportedMimeTypes = initSupportedMimeType();
         this.supportedSchemas = initSupportedSchemas();
         this.supportedEncodings = initSupportedEncoding();
-        this.converterParameters = initConverterParameters();
+        this.converterParameters = new HashSet<>(initConverterParameters());
+        this.converterParameters.add(new ConverterParameter(
+                PARAM_DATE_FORMAT,
+                "Confirmed date format: yyyy-MM-dd, dd.MM.yyyy, or d.M.yyyy. If omitted, the existing ISO behavior applies.",
+                ConverterParameter.ParameterTypeValues.STRING,
+                false));
         this.supportedDatasources = initSupportedDatasources();
     }
 }

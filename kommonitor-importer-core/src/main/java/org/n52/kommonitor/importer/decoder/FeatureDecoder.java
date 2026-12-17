@@ -4,17 +4,23 @@ import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.geotools.data.simple.SimpleFeatureCollection;
 import org.geotools.feature.FeatureIterator;
 import org.locationtech.jts.geom.Geometry;
+import org.n52.kommonitor.importer.analysis.AnalysisBudget;
+import org.n52.kommonitor.importer.converter.AbstractConverter;
 import org.n52.kommonitor.importer.entities.IndicatorValue;
 import org.n52.kommonitor.importer.entities.SpatialResource;
 import org.n52.kommonitor.importer.entities.TimeseriesValue;
@@ -47,11 +53,36 @@ public class FeatureDecoder {
     private static final Logger LOG = LoggerFactory.getLogger(FeatureDecoder.class);
 
     private final GeometryHelper geomHelper;
+    private String dateFormat;
+
+    /** A per-call decoder; the shared Spring decoder retains the default ISO behavior. */
+    public FeatureDecoder withDateFormat(ConverterDefinitionType definition) {
+        String format = definition.getParameters() == null
+                ? null
+                : definition.getParameters().stream()
+                        .filter(parameter -> AbstractConverter.PARAM_DATE_FORMAT.equals(parameter.getName()))
+                        .map(ParameterValueType::getValue)
+                        .findFirst()
+                        .orElse(null);
+        if (format == null || format.isBlank()) {
+            return this;
+        }
+        if (!Set.of("yyyy-MM-dd", "dd.MM.yyyy", "d.M.yyyy").contains(format)) {
+            throw new IllegalArgumentException("Unsupported date format");
+        }
+        FeatureDecoder decoder = new FeatureDecoder(geomHelper, monitor, decoderConfig);
+        decoder.dateFormat = format;
+        return decoder;
+    }
 
     @Autowired
     private ImportMonitor monitor;
 
     private DecoderConfig decoderConfig;
+
+    public FeatureDecoder(GeometryHelper geometryHelper, ImportMonitor monitor) {
+        this(geometryHelper, monitor, new DecoderConfig());
+    }
 
     @Autowired
     public FeatureDecoder(GeometryHelper geometryHelper, ImportMonitor monitor, DecoderConfig decoderConfig) {
@@ -74,6 +105,7 @@ public class FeatureDecoder {
         List<SpatialResource> result = new ArrayList<>();
         try (FeatureIterator<SimpleFeature> iterator = featureCollection.features()) {
             while (iterator.hasNext()) {
+                AnalysisBudget.check();
                 SimpleFeature feature = iterator.next();
                 try {
                     result.add(decodeFeatureToSpatialResource(feature, propertyMappingType, sourceCrs));
@@ -166,6 +198,7 @@ public class FeatureDecoder {
         else {
             try (FeatureIterator<SimpleFeature> iterator = featureCollection.features()) {
                 while (iterator.hasNext()) {
+                    AnalysisBudget.check();
                     SimpleFeature feature = iterator.next();
                     try {
                         IndicatorValue indicator = decodeFeatureToIndicatorValue(feature, propertyMapping, aggregationDefinitions);
@@ -344,7 +377,7 @@ public class FeatureDecoder {
                 indicatorValue = getPropertyValueAsString(indicatorValueProperty);
             }
         } else {
-            indicatorValue = getPropertyValueAsString(feature);
+            indicatorValue = getPropertyValueAsString(feature, propertyMappingType.getIndicatorValueProperty());
         }
 
         if (indicatorValue != null && indicatorValue.isEmpty()) {
@@ -397,6 +430,7 @@ public class FeatureDecoder {
         Map<String, List<SimpleFeature>> groupedFeatures = new HashMap<>();
         try (FeatureIterator<SimpleFeature> iterator = featureCollection.features()) {
             while (iterator.hasNext()) {
+                AnalysisBudget.check();
                 SimpleFeature feature = iterator.next();
                 try {
                     String refKey = getPropertyValueAsString(feature, referenceKeyProperty);
@@ -647,7 +681,8 @@ public class FeatureDecoder {
         }
     }
 
-    private float parsePropertyValueAsFloat(Object value) throws NumberFormatException {
+    /** Shared numeric semantics for import conversion, structural suggestions and statistical hints. */
+    public static float parsePropertyValueAsFloat(Object value) throws NumberFormatException {
         if (value instanceof Float) {
             return (Float) value;
         } else if (value instanceof String) {
@@ -677,7 +712,7 @@ public class FeatureDecoder {
      */
     LocalDate getPropertyValueAsDate(Property property, String propertyName) throws DecodingException {
         try {
-            return parsePropertyValueAsDate(property.getValue());
+            return parsePropertyValueAsDate(property.getValue(), dateFormat);
         } catch (DateTimeParseException ex) {
             throw new DecodingException(String.format("Could not decode property '%s' as '%s'", propertyName, LocalDate.class.getName()), ex);
         }
@@ -694,13 +729,14 @@ public class FeatureDecoder {
     LocalDate getPropertyValueAsDate(SimpleFeature feature, String propertyName) throws DecodingException {
         Object propertyValue = getPropertyValue(feature, propertyName);
         try {
-            return parsePropertyValueAsDate(propertyValue);
+            return parsePropertyValueAsDate(propertyValue, dateFormat);
         } catch (DateTimeParseException ex) {
             throw new DecodingException(String.format("Could not decode property '%s' as '%s'", propertyName, LocalDate.class.getName()), ex);
         }
     }
 
-    private LocalDate parsePropertyValueAsDate(Object value) throws DateTimeParseException {
+    /** Shared date semantics. Analysis must not invent a different acceptance grammar. */
+    public static LocalDate parsePropertyValueAsDate(Object value) throws DateTimeParseException {
         LocalDate date;
         if (value instanceof String) {
             date = LocalDate.parse((String) value);
@@ -715,6 +751,17 @@ public class FeatureDecoder {
             throw new DateTimeParseException(String.format("No valid LocalDate value: %s", value), "", 0);
         }
         return date;
+    }
+
+    public static LocalDate parsePropertyValueAsDate(Object value, String format) throws DateTimeParseException {
+        if (format == null || format.isBlank() || format.equals("yyyy-MM-dd") || !(value instanceof String)) {
+            return parsePropertyValueAsDate(value);
+        }
+        String strict = format.replace("yyyy", "uuuu");
+        return LocalDate.parse(
+                (String) value,
+                DateTimeFormatter.ofPattern(strict, Locale.GERMAN)
+                        .withResolverStyle(ResolverStyle.STRICT));
     }
 
     Property getProperty(SimpleFeature feature, String propertyName) throws DecodingException {
