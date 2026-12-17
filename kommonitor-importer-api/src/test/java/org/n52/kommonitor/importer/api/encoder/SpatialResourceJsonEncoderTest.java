@@ -3,6 +3,8 @@ package org.n52.kommonitor.importer.api.encoder;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
+
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.*;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
@@ -17,6 +19,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -106,6 +109,20 @@ public class SpatialResourceJsonEncoderTest {
         Assertions.assertEquals(RESOURCE_TYPE_FEATURE_COLLECTION, featureNode.get("type").asText());
         Assertions.assertTrue(featureNode.has("features"));
         Assertions.assertEquals(2, ((ArrayNode) featureNode.get("features")).size());
+    }
+
+    @Test
+    @DisplayName("Test collection carries the normalized geometry SRID")
+    void testCollectionCarriesTheNormalizedGeometrySrid() {
+        Geometry normalized = point.copy();
+        normalized.setSRID(4326);
+        SpatialResource feature =
+                new SpatialResource(RESOURCE_ID, RESOURCE_NAME, normalized, null, startDate, endDate, null);
+
+        JsonNode encoded = encoder.encodeSpatialResourcesAsJsonNode(List.of(feature));
+
+        Assertions.assertEquals(
+                "EPSG:4326", encoded.path("crs").path("properties").path("name").asText());
     }
 
 }

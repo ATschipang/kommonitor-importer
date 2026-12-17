@@ -58,6 +58,19 @@ public class SpatialResourceJsonEncoder implements InitializingBean {
     public JsonNode encodeSpatialResourcesAsJsonNode(List<SpatialResource> spatialResource) {
         ObjectNode rootNode = mapper.createObjectNode();
         rootNode.put(FIELD_NAME_TYPE, TYPE_VALUE_FEATURE_COLLECTION);
+        List<Integer> srids = spatialResource.stream()
+                .map(resource -> resource.getGeom().getSRID())
+                .distinct()
+                .toList();
+        if (srids.size() > 1) {
+            throw new IllegalArgumentException("GeoJSON features must share one target CRS");
+        }
+        if (!srids.isEmpty() && srids.get(0) > 0) {
+            rootNode.putObject("crs")
+                    .put("type", "name")
+                    .putObject("properties")
+                    .put("name", "EPSG:" + srids.get(0));
+        }
         ArrayNode featuresArrayNode = mapper.createArrayNode();
         spatialResource.forEach(s -> {
             try {

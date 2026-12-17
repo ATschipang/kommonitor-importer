@@ -1,8 +1,15 @@
 package org.n52.kommonitor.importer.utils;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 import org.n52.kommonitor.importer.entities.IndicatorValue;
 import org.n52.kommonitor.importer.entities.SpatialResource;
 import org.n52.kommonitor.importer.entities.TimeseriesValue;
+import org.n52.kommonitor.importer.exceptions.ImportParameterException;
+import org.n52.kommonitor.models.AggregationType;
+import org.n52.kommonitor.models.IndicatorPUTInputType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -16,6 +23,56 @@ import org.springframework.stereotype.Component;
 public class EntityValidator {
 
     private static final Logger LOG = LoggerFactory.getLogger(EntityValidator.class);
+
+    /** Prevent ambiguous definitions before the existing key-indexed aggregation engine runs. */
+    public static void validateAggregations(
+            String indicatorId, String sourceSpatialUnit, List<AggregationType> definitions)
+            throws ImportParameterException {
+        validateAggregations(indicatorId, sourceSpatialUnit, definitions, true);
+    }
+
+    /** Preview receives the source ID and target names; compare identities after resolution. */
+    public static void validateAggregations(
+            String indicatorId, String sourceSpatialUnit, List<AggregationType> definitions, boolean compareSource)
+            throws ImportParameterException {
+        if (definitions == null || definitions.isEmpty()) {
+            return;
+        }
+        if (indicatorId == null || indicatorId.isBlank() || sourceSpatialUnit == null || sourceSpatialUnit.isBlank()) {
+            throw new ImportParameterException(
+                    "Aggregation requires an existing indicator and its source spatial unit.");
+        }
+        Set<String> units = new HashSet<>(), keys = new HashSet<>();
+        for (AggregationType definition : definitions) {
+            if (definition == null
+                    || definition.getAggregateFunction() == null
+                    || definition.getIndicatorPutBody() == null
+                    || definition.getSpatialReferenceKeyProperty() == null
+                    || definition.getSpatialReferenceKeyProperty().isBlank()) {
+                throw new ImportParameterException(
+                        "Incomplete aggregation definition: function, target body and source key are required.");
+            }
+            IndicatorPUTInputType body = definition.getIndicatorPutBody();
+            String unit = body.getApplicableSpatialUnit();
+            if (unit == null
+                    || unit.isBlank()
+                    || body.getPermissions() == null
+                    || body.getOwnerId() == null
+                    || body.getOwnerId().isBlank()
+                    || body.getIsPublic() == null
+                    || body.getIndicatorValues() == null) {
+                throw new ImportParameterException("Incomplete aggregation target metadata.");
+            }
+            if ((compareSource && unit.equals(sourceSpatialUnit)) || !units.add(unit)) {
+                throw new ImportParameterException(
+                        "Aggregation target must be unique and differ from the source spatial unit: " + unit);
+            }
+            if (!keys.add(definition.getSpatialReferenceKeyProperty())) {
+                throw new ImportParameterException(
+                        "Duplicate aggregation source key: " + definition.getSpatialReferenceKeyProperty());
+            }
+        }
+    }
 
     /**
      * Checks if a {@link SpatialResource} is valid

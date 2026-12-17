@@ -47,7 +47,10 @@ public class UploadApiController implements UploadApi {
             @Parameter(description = "The file to upload")
             @RequestPart(value = "file", required = false) MultipartFile file
             ) throws UploadException {
-        LOG.info("Recevied 'upload' request for file: {}", filename != null ? filename : file.getOriginalFilename());
+        if (file == null) {
+            return ResponseEntity.badRequest().body("Missing upload.");
+        }
+        LOG.info("Received upload request.");
 
         try {
             String name = storageService.store(file, filename);
