@@ -58,7 +58,10 @@ public class TableConverter_latLon extends AbstractTableConverter {
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_latLon(converterDefinition, dataset, sepOpt, crsOpt, xCoordOpt, yCoordOpt);
         
         try {
-            return featureDecoder.decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, CRS.decode(crsOpt.get()));
+            return featureDecoder
+                    .withDateFormat(converterDefinition)
+                    .decodeFeatureCollectionToSpatialResources(
+                            featureCollection, propertyMapping, CRS.decode(crsOpt.get()));
         } catch (FactoryException ex) {
             throw new ImportParameterException(String.format("Invalid CRS parameter '%s'.", crsOpt.get()), ex);
         }
@@ -87,7 +90,9 @@ public class TableConverter_latLon extends AbstractTableConverter {
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_latLon(converterDefinition, dataset, sepOpt, crsOpt, xCoordOpt, yCoordOpt);
 
-        return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
 	}
 
     @Override
@@ -98,7 +103,9 @@ public class TableConverter_latLon extends AbstractTableConverter {
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-        return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
     }
 
     @Override
@@ -109,8 +116,10 @@ public class TableConverter_latLon extends AbstractTableConverter {
 	@Override
 	public Set<ConverterParameter> initConverterParameters() {
         params.add(new ConverterParameter(PARAM_CRS, PARAM_CRS_DESC, ConverterParameter.ParameterTypeValues.STRING, true));
-        params.add(new ConverterParameter(PARAM_X_COORD_COL, PARAM_X_COORD_DESC, ConverterParameter.ParameterTypeValues.NUMBER, true));
-        params.add(new ConverterParameter(PARAM_Y_COORD_COL, PARAM_Y_COORD_DESC, ConverterParameter.ParameterTypeValues.NUMBER, true));
+        params.add(new ConverterParameter(
+                PARAM_X_COORD_COL, PARAM_X_COORD_DESC, ConverterParameter.ParameterTypeValues.STRING, true));
+        params.add(new ConverterParameter(
+                PARAM_Y_COORD_COL, PARAM_Y_COORD_DESC, ConverterParameter.ParameterTypeValues.STRING, true));
         return params;
 	}
 

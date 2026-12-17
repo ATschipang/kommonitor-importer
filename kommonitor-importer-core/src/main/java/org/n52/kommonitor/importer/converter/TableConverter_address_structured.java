@@ -68,17 +68,26 @@ public class TableConverter_address_structured extends AbstractTableConverter {
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
             
-        return decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, CRS.decode(EPSG_4326), countryOpt,
+        return decodeFeatureCollectionToSpatialResources(
+                converterDefinition,
+                featureCollection,
+                propertyMapping,
+                CRS.decode(EPSG_4326),
+                countryOpt,
         		stateOpt, cityOpt, districtOpt, postcodeOpt, streetOpt, housenumberOpt);
 
 	}
 
-	private List<SpatialResource> decodeFeatureCollectionToSpatialResources(SimpleFeatureCollection featureCollection,
+    private List<SpatialResource> decodeFeatureCollectionToSpatialResources(
+            ConverterDefinitionType converterDefinition,
+            SimpleFeatureCollection featureCollection,
 																			SpatialResourcePropertyMappingType propertyMapping, CoordinateReferenceSystem crs, Optional<String> countryOpt, Optional<String> stateOpt, Optional<String> cityOpt,
 																			Optional<String> districtOpt, Optional<String> postcodeOpt, Optional<String> streetOpt, Optional<String> housenumberOpt) {
 		featureCollection = queryGeometryFromAddressStructured(featureCollection, propertyMapping, countryOpt, stateOpt, cityOpt, districtOpt, postcodeOpt, streetOpt, housenumberOpt);
     	
-		return featureDecoder.decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, crs);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, crs);
 	}
 
 	private SimpleFeatureCollection queryGeometryFromAddressStructured(SimpleFeatureCollection featureCollection,
@@ -175,7 +184,9 @@ public class TableConverter_address_structured extends AbstractTableConverter {
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-		return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
 	}
 
 	@Override
@@ -186,7 +197,9 @@ public class TableConverter_address_structured extends AbstractTableConverter {
 		// the FeatureCollection will be read with a Jackson based parser, first.
 		SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-		return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
 	}
 
 	@Override

@@ -41,7 +41,9 @@ public class TableConverter_indicator extends AbstractTableConverter {
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-        return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
+		return featureDecoder
+				.withDateFormat(converterDefinition)
+				.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
 	}
 
 	@Override
@@ -52,7 +54,9 @@ public class TableConverter_indicator extends AbstractTableConverter {
 		// the FeatureCollection will be read with a Jackson based parser, first.
 		SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-		return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
+		return featureDecoder
+				.withDateFormat(converterDefinition)
+				.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
 	}
 
 	@Override

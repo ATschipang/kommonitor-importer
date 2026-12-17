@@ -180,7 +180,9 @@ public class WFSv1Converter extends AbstractConverter {
         SimpleFeatureCollection collection = parseFeatureCollection(converterDefinition, dataset);
 
         try {
-            return featureDecoder.decodeFeatureCollectionToSpatialResources(collection, propertyMapping, CRS.decode(crsOpt.get()));
+            return featureDecoder
+                    .withDateFormat(converterDefinition)
+                    .decodeFeatureCollectionToSpatialResources(collection, propertyMapping, CRS.decode(crsOpt.get()));
         } catch (Exception ex) {
             throw new ImportParameterException(String.format("Invalid CRS parameter '%s'.", crsOpt.get()), ex);
         }
@@ -194,13 +196,26 @@ public class WFSv1Converter extends AbstractConverter {
 
         SimpleFeatureCollection collection = parseFeatureCollection(converterDefinition, dataset);
 
-        return featureDecoder.decodeFeatureCollectionToIndicatorValues(collection, propertyMapping, aggregationDefinitions);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(collection, propertyMapping, aggregationDefinitions);
     }
 
     private SimpleFeatureCollection parseFeatureCollection(ConverterDefinitionType converterDefinition, InputStream dataset)
             throws IOException, SAXException, ParserConfigurationException, ConverterException, ImportParameterException {
-        Optional<String> namespaceOpt = this.getParameterValue(PARAM_NAMESPACE, converterDefinition.getParameters());
-        Optional<String> schemaLocationOpt = this.getParameterValue(PARAM_SCHEMA_LOCATION, converterDefinition.getParameters());
+        Optional<String> namespaceOpt = this.getParameterValue(PARAM_NAMESPACE, converterDefinition.getParameters())
+                .filter(v -> !v.isBlank());
+        Optional<String> schemaLocationOpt = this.getParameterValue(
+                        PARAM_SCHEMA_LOCATION, converterDefinition.getParameters())
+                .filter(v -> !v.isBlank());
+        boolean explicitSchema = namespaceOpt.isPresent() && schemaLocationOpt.isPresent();
+        try {
+            dataset = WfsPolygonProperties.normalize(dataset, converterDefinition.getEncoding(), !explicitSchema);
+        } catch (IOException | SAXException | ParserConfigurationException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new ConverterException("Error while preparing WFS XML.", failure);
+        }
 
         SimpleFeatureCollection collection;
 
@@ -215,6 +230,15 @@ public class WFSv1Converter extends AbstractConverter {
             collection = gml.decodeFeatureCollection(dataset);
         }
         return collection;
+    }
+
+    /** Reuses the final converter's GML parser for bounded, previously validated analysis input. */
+    public SimpleFeatureCollection inspectSource(ConverterDefinitionType definition, Dataset dataset)
+            throws IOException, SAXException, ParserConfigurationException, ConverterException,
+                    ImportParameterException {
+        try (InputStream input = getInputStream(definition, dataset)) {
+            return parseFeatureCollection(definition, input);
+        }
     }
 
     private void checkNamespaceAndSchemaLocation(String namespace, String schemaLocation) throws ImportParameterException {

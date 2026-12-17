@@ -56,15 +56,26 @@ public class TableConverter_address_street_housenumber_city extends AbstractTabl
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
             
-        return decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, CRS.decode(EPSG_4326), streetHousenumberOpt, cityOpt, postcodeOpt);
+        return decodeFeatureCollectionToSpatialResources(
+                converterDefinition,
+                featureCollection,
+                propertyMapping,
+                CRS.decode(EPSG_4326),
+                streetHousenumberOpt,
+                cityOpt,
+                postcodeOpt);
 
 	}
 
-	private List<SpatialResource> decodeFeatureCollectionToSpatialResources(SimpleFeatureCollection featureCollection,
+    private List<SpatialResource> decodeFeatureCollectionToSpatialResources(
+            ConverterDefinitionType converterDefinition,
+            SimpleFeatureCollection featureCollection,
 			SpatialResourcePropertyMappingType propertyMapping, CoordinateReferenceSystem crs, Optional<String> streetHousenumberOpt, Optional<String> cityOpt, Optional<String> postcodeOpt) {
 		featureCollection = queryGeometryFromAddressStrings(featureCollection, streetHousenumberOpt, cityOpt, postcodeOpt, propertyMapping);
 		
-		return featureDecoder.decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, crs);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToSpatialResources(featureCollection, propertyMapping, crs);
 	}
 
 	
@@ -132,7 +143,9 @@ public class TableConverter_address_street_housenumber_city extends AbstractTabl
         // the FeatureCollection will be read with a Jackson based parser, first.
         SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-		return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, null);
 	}
 
 	@Override
@@ -143,7 +156,9 @@ public class TableConverter_address_street_housenumber_city extends AbstractTabl
 		// the FeatureCollection will be read with a Jackson based parser, first.
 		SimpleFeatureCollection featureCollection = retrieveFeatureCollectionFromTable_attributesOnly(converterDefinition, dataset, sepOpt);
 
-		return featureDecoder.decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
+        return featureDecoder
+                .withDateFormat(converterDefinition)
+                .decodeFeatureCollectionToIndicatorValues(featureCollection, propertyMapping, aggregationDefinitions);
 	}
 
 	@Override

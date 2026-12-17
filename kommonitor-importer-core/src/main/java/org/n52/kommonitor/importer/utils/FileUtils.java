@@ -8,6 +8,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 
@@ -16,6 +19,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 import org.apache.tika.detect.icu4j.CharsetDetector;
 import org.apache.tika.detect.icu4j.CharsetMatch;
+import org.n52.kommonitor.importer.analysis.AnalysisBudget;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,9 +68,45 @@ public class FileUtils {
                 input instanceof BufferedInputStream ? input : (buffInput = new BufferedInputStream(input)));
             charsetDetector.enableInputFilter(true);
             CharsetMatch cm = charsetDetector.detect();
-            return cm.getName();
+            return cm == null ? StandardCharsets.UTF_8.name() : cm.getName();
         } finally {
             IOUtils.closeQuietly(buffInput);
+        }
+    }
+
+    /**
+     * Prefers UTF-8 for CSV if the entire stream is valid UTF-8 text.
+     * The caller owns the stream and can reopen the source for conversion.
+     */
+    public static String getCsvEncoding(InputStream input) throws IOException {
+        AnalysisBudget.check();
+        BufferedInputStream buffered = input instanceof BufferedInputStream existing
+                ? existing
+                : new BufferedInputStream(input);
+        String detected = getInputStreamEncoding(buffered);
+        if (detected.startsWith("ISO-2022-")) {
+            return detected; // The escape sequences are also valid UTF-8 bytes.
+        }
+        CharsetDecoder decoder = StandardCharsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        InputStreamReader reader = new InputStreamReader(buffered, decoder);
+        char[] chars = new char[8192];
+        try {
+            int count;
+            while ((count = reader.read(chars)) != -1) {
+                AnalysisBudget.check();
+                for (int i = 0; i < count; i++) {
+                    if (chars[i] == '\0') {
+                        // UTF-16 and UTF-32 without a BOM may also decode as UTF-8 with NULs.
+                        return detected;
+                    }
+                }
+            }
+            return StandardCharsets.UTF_8.name();
+        } catch (CharacterCodingException invalidUtf8) {
+            return isUtf8(detected) ? StandardCharsets.ISO_8859_1.name() : detected;
         }
     }
 

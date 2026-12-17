@@ -5,8 +5,12 @@ import org.geotools.api.data.DataStore;
 import org.geotools.api.data.DataStoreFinder;
 import org.geotools.api.data.FeatureSource;
 import org.geotools.data.simple.SimpleFeatureCollection;
+import org.geotools.feature.DefaultFeatureCollection;
 import org.geotools.feature.FeatureCollection;
+import org.geotools.feature.FeatureIterator;
+import org.geotools.feature.simple.SimpleFeatureBuilder;
 import org.geotools.referencing.CRS;
+import org.n52.kommonitor.importer.analysis.AnalysisBudget;
 import org.n52.kommonitor.importer.decoder.FeatureDecoder;
 import org.n52.kommonitor.importer.entities.Dataset;
 import org.n52.kommonitor.importer.entities.IndicatorValue;
@@ -127,7 +131,10 @@ public class GeopackageConverter extends AbstractConverter {
         try {
             dataStore = openDataStore(tmpFile);
             FeatureCollection<SimpleFeatureType, SimpleFeature> collection = readFeatureCollection(dataStore, converterDefinition);
-            spatialResources = featureDecoder.decodeFeatureCollectionToSpatialResources((SimpleFeatureCollection) collection, propertyMapping, CRS.decode(crsOpt.get()));
+            spatialResources = featureDecoder
+                    .withDateFormat(converterDefinition)
+                    .decodeFeatureCollectionToSpatialResources(
+                            (SimpleFeatureCollection) collection, propertyMapping, CRS.decode(crsOpt.get()));
         } catch (FactoryException ex) {
             throw new ImportParameterException(String.format("Invalid CRS parameter '%s'.", crsOpt.get()), ex);
         } finally {
@@ -182,7 +189,10 @@ public class GeopackageConverter extends AbstractConverter {
             dataStore = openDataStore(tmpFile);
             FeatureCollection<SimpleFeatureType, SimpleFeature> collection = readFeatureCollection(dataStore, converterDefinition);
 
-            indicatorValueList = featureDecoder.decodeFeatureCollectionToIndicatorValues((SimpleFeatureCollection) collection, propertyMapping, aggregationDefinitions);
+            indicatorValueList = featureDecoder
+                    .withDateFormat(converterDefinition)
+                    .decodeFeatureCollectionToIndicatorValues(
+                            (SimpleFeatureCollection) collection, propertyMapping, aggregationDefinitions);
         } finally {
             cleanUp(dataStore, tmpFile);
         }
@@ -194,6 +204,29 @@ public class GeopackageConverter extends AbstractConverter {
             indicatorValueList = groupIndicatorValues(indicatorValueList);
         }
         return indicatorValueList;
+    }
+
+    public SimpleFeatureCollection inspectSource(ConverterDefinitionType definition, Dataset dataset)
+            throws IOException, ImportParameterException, ConverterException {
+        Path file;
+        try (InputStream input = getInputStream(definition, dataset)) {
+            file = storeDatasetAsTempFile(input);
+        }
+        DataStore store = null;
+        try {
+            store = openDataStore(file);
+            FeatureCollection<SimpleFeatureType, SimpleFeature> collection = readFeatureCollection(store, definition);
+            DefaultFeatureCollection copy = new DefaultFeatureCollection(null, collection.getSchema());
+            try (FeatureIterator<SimpleFeature> iterator = collection.features()) {
+                while (iterator.hasNext()) {
+                    AnalysisBudget.check();
+                    copy.add(SimpleFeatureBuilder.copy(iterator.next()));
+                }
+            }
+            return copy;
+        } finally {
+            cleanUp(store, file);
+        }
     }
 
     private DataStore openDataStore(Path tmpFile) throws IOException {
