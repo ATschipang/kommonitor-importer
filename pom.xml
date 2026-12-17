@@ -27,6 +27,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <java.version>17</java.version>
+        <maven.compiler.release>${java.version}</maven.compiler.release>
         <maven.compiler.source>${java.version}</maven.compiler.source>
         <maven.compiler.target>${java.version}</maven.compiler.target>
         <kommonitor-oas.version>latest</kommonitor-oas.version>
@@ -48,12 +49,20 @@
         <httpclient5.version>5.6.4</httpclient5.version>
         <swagger-core-jakarta.version>2.2.54</swagger-core-jakarta.version>
         <springdoc.version>3.1.1</springdoc.version>
+        <commons-io.version>2.21.0</commons-io.version>
 
         <git.cliff.skip>true</git.cliff.skip>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <!-- Generator dependencies otherwise select Commons IO 2.6 in API/App,
+                 while current POI and Tika require the newer stream classes. -->
+            <dependency>
+                <groupId>commons-io</groupId>
+                <artifactId>commons-io</artifactId>
+                <version>${commons-io.version}</version>
+            </dependency>
 			<dependency>
 			    <groupId>org.apache.tika</groupId>
 			    <artifactId>tika-parsers-standard-package</artifactId>
@@ -340,6 +349,12 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>${maven-surefire.version}</version>
+                <configuration>
+                    <!-- Match the application bootstrap before any test initializes GeoTools. -->
+                    <systemPropertyVariables>
+                        <org.geotools.referencing.forceXY>true</org.geotools.referencing.forceXY>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
