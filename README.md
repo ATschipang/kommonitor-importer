@@ -5,6 +5,27 @@ into the _KomMonitor Spatial Data Infrastructure_. The webapp provides an API fo
 that come in the shape of certain formats and converting the datasets into a KomMonitor related schema. The converted 
 datasets come available within the KomMonitor Spatial Data Infrastructure by publishing them via the _Data Management API_.
 
+## Restricted source access and owner-scoped uploads
+
+Both features are disabled by default, so existing HTTP, OGC API Features and FILE imports keep their behavior after an upgrade. Enable them in `application.yml`:
+
+```yaml
+kommonitor:
+  importer:
+    owner-scoped-uploads: true
+    sources:
+      restricted: true
+      allowed-hosts:
+        - data.example.org
+        - features.example.org
+```
+
+With `sources.restricted`, the importer retrieves HTTP and OGC API Features sources only from the listed exact hostnames, rejects private and local addresses, connects without the global proxy and applies size, time, page and redirect limits. Before enabling it, inventory the hosts used by your import definitions, redirects and OGC next-page links. The equivalent Spring Boot environment settings are `KOMMONITOR_IMPORTER_SOURCES_RESTRICTED=true` and `KOMMONITOR_IMPORTER_SOURCES_ALLOWEDHOSTS=data.example.org,features.example.org`. Analysis of HTTP and OGC API Features sources requires restricted source access.
+
+With `owner-scoped-uploads`, uploads belong to their request principal. Files uploaded before enabling it have no recorded owner and are no longer accessible through the API. They stay in the storage root except for regular files named `uploads` or `releases`, which the importer moves to `legacy-<timestamp>/<original-name>` at startup. Keep a backup and have each owner upload the files they still use, with the original names for existing FILE import definitions.
+
+See [source retrieval and upload protection](docs/source-protection.md) for details.
+
 ## Quick Links And Further Information on KomMonitor
    - [DockerHub repositories of KomMonitor Stack](https://hub.docker.com/orgs/kommonitor/repositories)
    - [Github Repositories of KomMonitor Stack](https://github.com/KomMonitor)
@@ -228,7 +249,7 @@ it gets accessible for the data source retriever.
 The upload is done by performing a POST request with a multi-part message that contains the file against the `/upload` endpoint.
 Optionally, you can set a custom file name within the multi-part message that will be used for storing the file on the server.  
 
-You can retrieve a list of all ever uploaded files by doing a GET request on the `/upload` endpoint.
+You can retrieve a list of the files currently available to the calling user by doing a GET request on the `/upload` endpoint.
 
 ## Import Datasets
 For each resource type of the KomMonitor DataManagement API (_Georesources_, _Spatial Units_, _Indicators_), the Importer API

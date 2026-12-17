@@ -9,6 +9,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.NoSuchFileException;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -52,10 +54,12 @@ public class FileRetriever extends AbstractDataSourceRetriever<File> {
         if (!fileNameOpt.isPresent()) {
             throw new ImportParameterException("Missing parameter: " + PARAM_NAME);
         }
-        File file = storageService.get(fileNameOpt.get());
-        if (!file.exists()) {
+        try {
+            return storageService.open(fileNameOpt.get());
+        } catch (NoSuchFileException missing) {
             throw new DataSourceRetrieverException("No stored file with name: " + fileNameOpt.get());
+        } catch (IOException ex) {
+            throw new DataSourceRetrieverException("Upload unavailable for the current owner.", ex);
         }
-        return new Dataset<>(file);
     }
 }

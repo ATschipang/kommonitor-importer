@@ -17,8 +17,10 @@
 
     <dependencies>
         <dependency>
-            <groupId>org.openapitools</groupId>
-            <artifactId>openapi-generator-maven-plugin</artifactId>
+            <!-- The model classes use these Swagger annotations, not the generator runtime. -->
+            <groupId>io.swagger</groupId>
+            <artifactId>swagger-annotations</artifactId>
+            <version>1.6.16</version>
         </dependency>
         <dependency>
             <groupId>org.springdoc</groupId>

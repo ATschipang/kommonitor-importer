@@ -3,9 +3,16 @@ package org.n52.kommonitor.importer.converter;
 import org.geotools.api.data.DataStore;
 import org.geotools.api.data.DataStoreFinder;
 import org.geotools.api.data.FeatureSource;
+import org.geotools.api.data.SimpleFeatureSource;
+import org.geotools.data.simple.SimpleFeatureCollection;
+import org.geotools.data.simple.SimpleFeatureIterator;
+import org.geotools.feature.DefaultFeatureCollection;
 import org.geotools.feature.FeatureCollection;
 import org.geotools.feature.FeatureIterator;
+import org.geotools.feature.simple.SimpleFeatureBuilder;
 import org.geotools.referencing.CRS;
+import org.n52.kommonitor.importer.analysis.AnalysisBudget;
+import org.n52.kommonitor.importer.analysis.AnalysisRejectedException;
 import org.n52.kommonitor.importer.decoder.FeatureDecoder;
 import org.n52.kommonitor.importer.entities.Dataset;
 import org.n52.kommonitor.importer.entities.IndicatorValue;
@@ -18,14 +25,20 @@ import org.geotools.api.feature.simple.SimpleFeature;
 import org.geotools.api.feature.simple.SimpleFeatureType;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.lang.Error;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -45,6 +58,13 @@ public class ShapeConverter extends AbstractConverter {
     private static final String OTHER_ENCODING = "Other";
     private static final String PARAM_CRS = "CRS";
     private static final String PARAM_CRS_DESC = "Angabe des Koordinatenreferenzsystems als EPSG-Code (z.B. EPSG:4326)";
+
+    @Value("${kommonitor.importer.archive.max-entries:100}")
+    private int maxArchiveEntries = 100;
+    @Value("${kommonitor.importer.archive.max-expansion-ratio:100}")
+    private long maxExpansionRatio = 100;
+    @Value("${kommonitor.importer.sources.restricted:false}")
+    private boolean restrictedSources;
 
     private FeatureDecoder featureDecoder;
 
@@ -131,13 +151,26 @@ public class ShapeConverter extends AbstractConverter {
         // UNZIP file
         Path tmpDir = unzipFolder(dataset);
 
-        FeatureCollection<SimpleFeatureType, SimpleFeature> collection = readFeatureCollection(tmpDir, converterDefinition, dataset);
+        FeatureCollection<SimpleFeatureType, SimpleFeature> collection;
+        try {
+            collection = readFeatureCollection(tmpDir, converterDefinition, dataset);
+        } catch (Throwable failure) {
+            try {
+                cleanupExtracted(tmpDir);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
 
         try (FeatureIterator<SimpleFeature> features = collection.features()) {
             while (features.hasNext()) {
                 SimpleFeature simpleFeature = features.next();
                 try {
-                    spatialResources.add(featureDecoder.decodeFeatureToSpatialResource(simpleFeature, propertyMapping, CRS.decode(crsOpt.get())));
+                    spatialResources.add(featureDecoder
+                            .withDateFormat(converterDefinition)
+                            .decodeFeatureToSpatialResource(
+                                    simpleFeature, propertyMapping, CRS.decode(crsOpt.get())));
                 } catch (DecodingException ex) {
                     LOG.error(String.format("Decoding failed for feature %s", simpleFeature.getID()));
                     LOG.debug(String.format("Failed feature decoding attributes: %s", simpleFeature.getAttributes()));
@@ -148,11 +181,7 @@ public class ShapeConverter extends AbstractConverter {
             }
         }
         finally {
-            boolean deleted = tmpDir.toFile().delete();
-            if (deleted)
-                LOG.debug("Temp file {} successfully deleted.", tmpDir.toFile().getPath());
-            else
-                LOG.warn("Temp file {} could not be deleted.", tmpDir.toFile().getPath());
+            cleanupAfterConversion(tmpDir);
         }
         return spatialResources;
     }
@@ -168,76 +197,98 @@ public class ShapeConverter extends AbstractConverter {
         }
     }
 
+    /** Extracts bounded, relative archive entries into a new private temporary directory. */
     public Path unzipFolder(InputStream dataset) throws IOException {
-
-        // create tmp folder where content will be stored
-        Path newTmpDirPath = Files.createTempDirectory("tmpDirShapeImport_");
-
-        try (ZipInputStream zis = new ZipInputStream(dataset)) {
-
-            // list files in zip
-            ZipEntry zipEntry = zis.getNextEntry();
-
-            while (zipEntry != null) {
-                Path newPath = zipSlipProtect(zipEntry, newTmpDirPath);
-                // copy files, nio
-                Files.copy(zis, newPath, StandardCopyOption.REPLACE_EXISTING);
-
-                zipEntry = zis.getNextEntry();
+        Path directory = Files.createTempDirectory("tmpDirShapeImport_");
+        boolean limited = restrictedSources || AnalysisBudget.active();
+        try (ZipInputStream zip = new ZipInputStream(dataset)) {
+            int entries = 0;
+            ZipEntry entry;
+            byte[] buffer = new byte[8192];
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++entries > maxArchiveEntries && limited) {
+                    throw new IOException("Archive entry limit exceeded.");
+                }
+                Path target = zipSlipProtect(entry, directory);
+                if (entry.isDirectory()) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.createDirectories(target.getParent());
+                }
+                long entryBytes = 0;
+                try (OutputStream output = entry.isDirectory()
+                        ? OutputStream.nullOutputStream()
+                        : Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
+                    int count;
+                    while ((count = zip.read(buffer)) != -1) {
+                        entryBytes += count;
+                        AnalysisBudget.check();
+                        output.write(buffer, 0, count);
+                    }
+                }
+                long compressed = entry.getCompressedSize();
+                if (limited && compressed >= 0 && entryBytes > maxExpansionRatio * Math.max(1L, compressed)) {
+                    throw new IOException("Archive expansion ratio limit exceeded.");
+                }
+                zip.closeEntry();
             }
-            zis.closeEntry();
-
-            // rename file to input.*
-            File dir = newTmpDirPath.toFile();
-
-            if (dir.isDirectory()) { // make sure it's a directory
-                for (final File f : dir.listFiles()) {
-
-                    if (f.getAbsolutePath().endsWith(".shp")) {
-                        Files.move(f.toPath(), new File(f.toPath().getParent() + "/input.shp").toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } else if (f.getAbsolutePath().endsWith(".prj")) {
-                        Files.move(f.toPath(), new File(f.toPath().getParent() + "/input.prj").toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } else if (f.getAbsolutePath().endsWith(".dbf")) {
-                        Files.move(f.toPath(), new File(f.toPath().getParent() + "/input.dbf").toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } else if (f.getAbsolutePath().endsWith(".cpg")) {
-                        Files.move(f.toPath(), new File(f.toPath().getParent() + "/input.cpg").toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } else if (f.getAbsolutePath().endsWith(".shx")) {
-                        Files.move(f.toPath(), new File(f.toPath().getParent() + "/input.shx").toPath(), StandardCopyOption.REPLACE_EXISTING);
+            // Keep the established converter filenames for existing single-set imports.
+            try (Stream<Path> paths = Files.list(directory)) {
+                for (Path file : paths.filter(Files::isRegularFile).toList()) {
+                    String name = file.getFileName().toString();
+                    int dot = name.lastIndexOf('.');
+                    if (dot >= 0
+                            && Set.of(".shp", ".prj", ".dbf", ".cpg", ".shx").contains(name.substring(dot))) {
+                        Path target = directory.resolve("input" + name.substring(dot));
+                        if (!file.equals(target)) {
+                            Files.move(file, target);
+                        }
                     }
                 }
             }
-
-        } catch (IOException e) {
-            String errorMessage = "Exception while trying to unzip and store Shape ZIP content to disk. Error is: " + e.getMessage();
-            LOG.error(String.format(errorMessage));
-            boolean deleted = newTmpDirPath.toFile().delete();
-            if (deleted)
-                LOG.debug("Temp file {} successfully deleted.", newTmpDirPath.toFile().getPath());
-            else
-                LOG.warn("Temp file {} could not be deleted.", newTmpDirPath.toFile().getPath());
-            throw new Error(errorMessage);
+            return directory;
+        } catch (IOException | RuntimeException failure) {
+            try {
+                cleanupExtracted(directory);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
         }
-        return newTmpDirPath;
-
     }
 
-    // protect zip slip attack
-    public Path zipSlipProtect(ZipEntry zipEntry, Path targetDir)
-            throws IOException {
-
-        // test zip slip vulnerability
-        // Path targetDirResolved = targetDir.resolve("../../" + zipEntry.getName());
-
-        Path targetDirResolved = targetDir.resolve(zipEntry.getName());
-
-        // make sure normalized file still has targetDir as its prefix
-        // else throws exception
-        Path normalizePath = targetDirResolved.normalize();
-        if (!normalizePath.startsWith(targetDir)) {
-            throw new IOException("Bad zip entry: " + zipEntry.getName());
+    public Path zipSlipProtect(ZipEntry zipEntry, Path targetDir) throws IOException {
+        String name = zipEntry.getName().replace('\\', '/');
+        Path target = targetDir.resolve(name).normalize();
+        if (name.indexOf(':') >= 0 || !target.startsWith(targetDir) || target.equals(targetDir)) {
+            throw new IOException("Invalid archive entry path.");
         }
+        return target;
+    }
 
-        return normalizePath;
+    /** Deletes only an extraction directory produced by this converter, without following links. */
+    private void cleanupAfterConversion(Path directory) {
+        try {
+            cleanupExtracted(directory);
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("Temp directory {} could not be deleted.", directory, e);
+        }
+    }
+
+    public void cleanupExtracted(Path directory) throws IOException {
+        if (directory == null || !directory.getFileName().toString().startsWith("tmpDirShapeImport_")) {
+            throw new IOException("Invalid extraction directory.");
+        }
+        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (Path item : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(item);
+            }
+        } catch (UncheckedIOException failure) {
+            throw failure.getCause();
+        }
     }
 
     @Override
@@ -273,25 +324,33 @@ public class ShapeConverter extends AbstractConverter {
         // UNZIP file
         Path tmpDir = unzipFolder(dataset);
 
-        FeatureCollection<SimpleFeatureType, SimpleFeature> collection = readFeatureCollection(tmpDir, converterDefinition, dataset);
+        FeatureCollection<SimpleFeatureType, SimpleFeature> collection;
+        try {
+            collection = readFeatureCollection(tmpDir, converterDefinition, dataset);
+        } catch (Throwable failure) {
+            try {
+                cleanupExtracted(tmpDir);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
 
         try (FeatureIterator<SimpleFeature> features = collection.features()) {
             while (features.hasNext()) {
                 SimpleFeature simpleFeature = features.next();
                 try {
-                    indicatorValueList.add(featureDecoder.decodeFeatureToIndicatorValue(simpleFeature, propertyMapping, aggregationDefinitions));
+                    indicatorValueList.add(featureDecoder
+                            .withDateFormat(converterDefinition)
+                            .decodeFeatureToIndicatorValue(simpleFeature, propertyMapping, aggregationDefinitions));
                 } catch (DecodingException ex) {
                     LOG.error(String.format("Decoding failed for feature %s", simpleFeature.getID()));
                     LOG.debug(String.format("Failed feature decoding attributes: %s", simpleFeature.getAttributes()));
                     featureDecoder.addMonitoringMessage(propertyMapping.getSpatialReferenceKeyProperty(), simpleFeature, ex.getMessage());
-                } finally {
-                    boolean deleted = tmpDir.toFile().delete();
-                    if (deleted)
-                        LOG.debug("Temp file {} successfully deleted.", tmpDir.toFile().getPath());
-                    else
-                        LOG.warn("Temp file {} could not be deleted.", tmpDir.toFile().getPath());
                 }
             }
+        } finally {
+            cleanupAfterConversion(tmpDir);
         }
         // Due to the GeoTools decoding issues, the grouping of Features with same ID but different timestamps
         // can't be performed by the FeatureDecoder. Therefore, the grouping has to be done for IndicatorValues
@@ -345,6 +404,59 @@ public class ShapeConverter extends AbstractConverter {
 
     private ConverterParameter createCrsParameter() {
         return new ConverterParameter(PARAM_CRS, PARAM_CRS_DESC, ConverterParameter.ParameterTypeValues.STRING, true);
+    }
+
+    /** Detached source features for analysis, using the same protected archive extraction and DBF reader. */
+    public SimpleFeatureCollection inspectSource(
+            ConverterDefinitionType definition, Dataset dataset)
+            throws IOException, ConverterException {
+        byte[] bytes;
+        try (InputStream input = getInputStream(definition, dataset)) {
+            bytes = input.readAllBytes();
+        }
+        Path directory;
+        try (InputStream input = new ByteArrayInputStream(bytes)) {
+            directory = unzipFolder(input);
+        }
+        DataStore store = null;
+        try {
+            // All archive safety checks run once in unzipFolder, identically to final imports.
+            for (String extension : List.of(".shp", ".dbf")) {
+                if (!Files.isRegularFile(directory.resolve("input" + extension))) {
+                    throw new AnalysisRejectedException(
+                            "Required shapefile component " + extension
+                                    + " is missing. Exactly one flat file set is required. Import without analysis instead.");
+                }
+            }
+            String encoding = definition.getEncodingMethod() == ConverterDefinitionType.EncodingMethodEnum.MANUAL
+                    ? definition.getEncoding()
+                    : extractEncoding(directory.resolve("input.cpg").toFile());
+            if (encoding == null || encoding.isBlank()) {
+                encoding = getDefaultEncoding();
+            }
+            Map<String, Object> parameters = new HashMap<>();
+            parameters.put("url", directory.resolve("input.shp").toUri().toURL());
+            parameters.put("charset", encoding);
+            store = DataStoreFinder.getDataStore(parameters);
+            if (store == null) {
+                throw new IOException("Shapefile reader unavailable.");
+            }
+            SimpleFeatureSource source = store.getFeatureSource(store.getTypeNames()[0]);
+            DefaultFeatureCollection result =
+                    new DefaultFeatureCollection(null, source.getSchema());
+            try (SimpleFeatureIterator iterator = source.getFeatures().features()) {
+                while (iterator.hasNext()) {
+                    AnalysisBudget.check();
+                    result.add(SimpleFeatureBuilder.copy(iterator.next()));
+                }
+            }
+            return result;
+        } finally {
+            if (store != null) {
+                store.dispose();
+            }
+            cleanupExtracted(directory);
+        }
     }
 
 }

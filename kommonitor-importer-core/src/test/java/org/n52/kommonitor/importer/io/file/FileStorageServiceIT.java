@@ -1,94 +1,92 @@
 package org.n52.kommonitor.importer.io.file;
 
-import org.apache.commons.io.FileUtils;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-import org.springframework.web.multipart.MultipartFile;
-
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * @author <a href="mailto:s.drost@52north.org">Sebastian Drost</a>
  */
 public class FileStorageServiceIT {
+    @TempDir
+    Path directory;
 
-    private static final String TMP_DIR_PREFIX = "kommonitor-tmp";
+    private FileStorageService storage;
 
-    private static Path tmpDir;
-    private static FileStorageService storageService;
+    @BeforeEach
+    void initialize() throws IOException {
+        storage = new FileStorageService();
+        storage.setOwnerScopedUploads(true);
+        storage.setFileStorageLocation(directory.toString());
+        storage.afterPropertiesSet();
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setUserPrincipal(() -> "alice");
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+    }
 
-    @BeforeAll
-    public static void init() throws IOException {
-        tmpDir = Files.createTempDirectory(TMP_DIR_PREFIX);
-        storageService = new FileStorageService();
-        storageService.setFileStorageLocation(tmpDir.toString());
-        storageService.afterPropertiesSet();
+    @AfterEach
+    void resetRequest() {
+        RequestContextHolder.resetRequestAttributes();
+    }
+
+    private MockMultipartFile upload(String name) {
+        return new MockMultipartFile("file", name, "text/xml", "test content".getBytes());
     }
 
     @Test
-    public void testFileStorageWithFileName() throws IOException {
-        MultipartFile file = Mockito.mock(MultipartFile.class);
-        Mockito.when(file.getBytes()).thenReturn("test content".getBytes());
-        Mockito.when(file.getContentType()).thenReturn("text/xml");
-        String fileName = "test.txt";
-
-        storageService.store(file, "test.txt");
-        File storedFile = storageService.get(fileName);
-        Assertions.assertTrue(storedFile.exists());
-
-        String contentTypeMeta = storageService.getMetadata(FileStorageService.META_MIMETYPE, storedFile);
-        Assertions.assertEquals("text/xml", contentTypeMeta);
-        Assertions.assertThrows(IOException.class, () -> storageService.getMetadata("non-valid-metaName", storedFile));
-
-        storageService.delete(fileName);
-        Assertions.assertFalse(storageService.get(fileName).exists());
+    @DisplayName("Test storage returns handle and metadata")
+    void testStorageReturnsHandleAndMetadata() throws Exception {
+        String name = storage.store(upload("original.xml"), "display.xml");
+        assertEquals("display.xml", name);
+        assertTrue(storage.get(name).exists());
+        assertEquals("text/xml", storage.getMetadata(FileStorageService.META_MIMETYPE, storage.get(name)));
+        assertThrows(IOException.class, () -> storage.getMetadata("missing", storage.get(name)));
+        storage.delete(name);
+        assertFalse(storage.get(name).exists());
     }
 
     @Test
-    public void testFileStorageWithoutFileName() throws IOException {
-        MultipartFile file = Mockito.mock(MultipartFile.class);
-        Mockito.when(file.getBytes()).thenReturn("test content".getBytes());
-        Mockito.when(file.getContentType()).thenReturn("text/xml");
-        String fileName = "test2.txt";
-        Mockito.when(file.getOriginalFilename()).thenReturn(fileName);
-
-        storageService.store(file, null);
-        Assertions.assertTrue(storageService.get(fileName).exists());
-
-        storageService.clearStorage();
-        Assertions.assertFalse(storageService.get(fileName).exists());
+    @DisplayName("Test storage uses original name and owner scoped listing")
+    void testStorageUsesOriginalNameAndOwnerScopedListing() throws Exception {
+        String own = storage.store(upload("original.xml"), null);
+        String other = storage.storeOwned(upload("other.xml"), null, "bob");
+        assertEquals("original.xml", own);
+        assertEquals(
+                List.of(own),
+                storage.getAll().stream().map(File::getName).toList());
+        assertFalse(storage.get(other).exists());
+        storage.clearStorage();
+        assertFalse(storage.get(own).exists());
+        assertTrue(storage.getOwned(other, "bob").exists());
     }
 
     @Test
-    public void testGetAllFiles() throws IOException {
-        MultipartFile file1 = Mockito.mock(MultipartFile.class);
-        Mockito.when(file1.getBytes()).thenReturn("test content".getBytes());
-        Mockito.when(file1.getContentType()).thenReturn("text/xml");
-        String fileName1 = "test3.txt";
-        Mockito.when(file1.getOriginalFilename()).thenReturn(fileName1);
-        storageService.store(file1, null);
-
-        MultipartFile file2 = Mockito.mock(MultipartFile.class);
-        Mockito.when(file2.getBytes()).thenReturn("test content".getBytes());
-        Mockito.when(file2.getContentType()).thenReturn("text/xml");
-        String fileName2 = "test4.txt";
-        Mockito.when(file2.getOriginalFilename()).thenReturn(fileName2);
-        storageService.store(file2, null);
+    @DisplayName("Test missing files cannot be deleted")
+    void testMissingFilesCannotBeDeleted() {
+        assertThrows(IOException.class, () -> storage.delete("missing.xml"));
     }
 
     @Test
-    public void testDeleteNonExistingFile() {
-        Assertions.assertThrows(IOException.class, () -> storageService.delete("non-existing-file.xml"));
-    }
-
-    @AfterAll
-    public static void shutdown() throws IOException {
-        FileUtils.deleteDirectory(tmpDir.toFile());
+    @DisplayName("Test storage works without request context")
+    void testStorageWorksWithoutRequestContext() {
+        RequestContextHolder.resetRequestAttributes();
+        assertDoesNotThrow(() -> storage.store(upload("original.xml"), null));
     }
 }

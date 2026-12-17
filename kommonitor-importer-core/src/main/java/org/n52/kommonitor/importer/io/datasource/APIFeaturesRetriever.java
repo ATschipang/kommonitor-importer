@@ -15,17 +15,20 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.hc.client5.http.classic.methods.HttpGet;
-import org.apache.http.client.utils.URIBuilder;
+import org.apache.hc.core5.net.URIBuilder;
 import org.geotools.api.feature.simple.SimpleFeature;
 import org.geotools.feature.DefaultFeatureCollection;
 import org.geotools.geojson.feature.FeatureJSON;
 import org.geotools.geometry.jts.ReferencedEnvelope;
 import org.locationtech.jts.geom.Geometry;
 import org.n52.kommonitor.datamanagement.api.client.SpatialUnitsApi;
+import org.n52.kommonitor.importer.analysis.AnalysisBudget;
 import org.n52.kommonitor.importer.entities.Dataset;
 import org.n52.kommonitor.importer.exceptions.DataSourceRetrieverException;
 import org.n52.kommonitor.importer.exceptions.ImportParameterException;
+import org.n52.kommonitor.importer.exceptions.WebSourceFetchException;
 import org.n52.kommonitor.importer.io.http.HttpHelper;
+import org.n52.kommonitor.importer.io.http.HttpSourcePolicy;
 import org.n52.kommonitor.importer.utils.GeometryHelper;
 import org.n52.kommonitor.importer.utils.ImportMonitor;
 import org.n52.kommonitor.models.DataSourceDefinitionType;
@@ -41,6 +44,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import jakarta.annotation.PostConstruct;
+
+import java.net.URI;
 
 /**
  * Retriever for remote datasets that can be requested with a HTTP GET.
@@ -78,6 +83,9 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
 
     @Autowired(required = false)
     private HttpHelper httpHelper;
+
+    @Autowired(required = false)
+    private HttpSourcePolicy sourcePolicy = new HttpSourcePolicy();
 
     public APIFeaturesRetriever() {
         mapper = JsonMapper.builder()
@@ -118,17 +126,18 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
 
     @Override
     public Dataset<InputStream> retrieveDataset(DataSourceDefinitionType datasource) throws DataSourceRetrieverException, ImportParameterException {
-        //
-        String url = this.getParameterValue(PARAM_URL, datasource.getParameters())
-                .map(el -> (el.endsWith("/")) ? el.substring(0, el.length() - 1) : el)
-                .map(el -> (el.endsWith("/items")) ? el : el + "/items")
-                .orElseThrow(() -> new ImportParameterException("Missing parameter: " + PARAM_URL));
+        String collection = required(datasource, PARAM_URL);
+        String url = collectionItemsUrl(collection);
 
-        String bboxType = this.getParameterValue(PARAM_BBOX_TYPE, datasource.getParameters())
-                .orElseThrow(() -> new ImportParameterException("Missing parameter: " + PARAM_BBOX_TYPE));
+        String bboxType = required(datasource, PARAM_BBOX_TYPE);
+        if (!Set.of("ref", "literal").contains(bboxType)) {
+            throw new ImportParameterException("bboxType must be ref or literal.");
+        }
 
-        String bboxValue = this.getParameterValue(PARAM_BBOX, datasource.getParameters())
-                .orElseThrow(() -> new ImportParameterException("Missing parameter: " + PARAM_BBOX));
+        String bboxValue = required(datasource, PARAM_BBOX);
+        if (bboxType.equals("literal")) {
+            validateLiteralBbox(bboxValue);
+        }
 
         String filter = this.getParameterValue(PARAM_CUSTOM_FILTER, datasource.getParameters())
                 .orElse(null);
@@ -144,15 +153,33 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
             if (bboxType.equals("ref")) {
 
                 // Get spatialUnit from data-management
-                byte[] response = apiClient.getAllSpatialUnitFeaturesById(bboxValue,  "original");
-
-                // Extract bbox for first stage filtering (intersection with bbox)
-                DefaultFeatureCollection featureCollection = (DefaultFeatureCollection) featureJSON.readFeatureCollection(new ByteArrayInputStream(response));
-                ReferencedEnvelope envelope = featureCollection.getBounds();
-                bbox = String.format(Locale.US, "%f,%f,%f,%f", envelope.getMinX(), envelope.getMinY(), envelope.getMaxX(), envelope.getMaxY());
-
-                // Extract GeometryCollection for second stage filtering (exact intersection)
-                referenceGeometry = GeometryHelper.combineGeometries(featureCollection);
+                try {
+                    byte[] response = apiClient.getAllSpatialUnitFeaturesById(bboxValue, "original");
+                    if (response == null) {
+                        throw new IOException("Missing reference features.");
+                    }
+                    DefaultFeatureCollection featureCollection = (DefaultFeatureCollection)
+                            featureJSON.readFeatureCollection(new ByteArrayInputStream(response));
+                    if (featureCollection.isEmpty()) {
+                        throw new IOException("Empty reference features.");
+                    }
+                    ReferencedEnvelope envelope = featureCollection.getBounds();
+                    bbox = String.format(
+                            Locale.US,
+                            "%s,%s,%s,%s",
+                            envelope.getMinX(),
+                            envelope.getMinY(),
+                            envelope.getMaxX(),
+                            envelope.getMaxY());
+                    validateLiteralBbox(bbox);
+                    referenceGeometry = GeometryHelper.combineGeometries(featureCollection);
+                    if (referenceGeometry == null || referenceGeometry.isEmpty() || !referenceGeometry.isValid()) {
+                        throw new IOException("Invalid reference geometry.");
+                    }
+                } catch (IOException | RuntimeException invalid) {
+                    throw new ImportParameterException(
+                            "Reference bbox is unavailable or has no valid CRS84 geometry.", invalid);
+                }
             } else {
                 bbox = bboxValue;
                 referenceGeometry = null;
@@ -174,8 +201,20 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
             request = new HttpGet(builder.build());
 
             boolean hasNextPage = false;
+            HttpSourcePolicy.RequestBudget budget = sourcePolicy.newBudget();
+            Set<URI> visited = new HashSet<>();
             do {
-                byte[] response = httpHelper.executeHttpGetRequest(request);
+                budget.nextPage();
+                if (!visited.add(request.getUri().normalize())) {
+                    throw new IOException("Source paging cycle detected.");
+                }
+                byte[] response;
+                try {
+                    response = httpHelper.executeHttpGetRequest(request, budget);
+                } catch (IOException ex) {
+                    LOG.debug("Failed retrieving OGC API source.", ex);
+                    throw new WebSourceFetchException("Failed retrieving OGC API source.", ex);
+                }
 
                 // Due to GeoTools decoding issues with additional properties such as links, and issues with inconsistent
                 // schemas of enclosed features we use jackson parsing first
@@ -183,6 +222,7 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
 
                 Iterator<FeatureCollection.Feature> featureIterator = featureAPIResponse.features.stream().iterator();
                 while (featureIterator.hasNext()) {
+                    AnalysisBudget.check();
                     FeatureCollection.Feature feature = featureIterator.next();
                     SimpleFeature simpleFeature = featureJSON.readFeature(mapper.writeValueAsString(feature));
 
@@ -201,7 +241,8 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
                 // Do again if we have a nextLink
                 if (featureAPIResponse.hasNextLink()) {
                     hasNextPage = true;
-                    request = new HttpGet(featureAPIResponse.getNextLink().href());
+                    request = new HttpGet(request.getUri()
+                            .resolve(featureAPIResponse.getNextLink().href()));
                 } else {
                     hasNextPage = false;
                 }
@@ -215,10 +256,67 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
             );
 
             return new Dataset<>(new ByteArrayInputStream(mapper.writeValueAsBytes(responseCollection)));
-        } catch (IOException | URISyntaxException ex) {
-            LOG.debug(String.format("Failed retrieving dataset for datasource: %n%s", datasource), ex);
-            String errorUrl = (request != null) ? request.getAuthority() + request.getRequestUri() : url;
-            throw new DataSourceRetrieverException(String.format("Failed retrieving dataset from URL '%s'", errorUrl), ex);
+        } catch (IOException | URISyntaxException | IllegalArgumentException ex) {
+            LOG.debug("Failed retrieving OGC API source.", ex);
+            throw new DataSourceRetrieverException("Failed retrieving OGC API source.", ex);
+        }
+    }
+
+    private String required(DataSourceDefinitionType definition, String name) throws ImportParameterException {
+        if (definition.getParameters() == null) {
+            throw new ImportParameterException("Missing parameter: " + name);
+        }
+        return getParameterValue(name, definition.getParameters())
+                .filter(value -> !value.isBlank())
+                .orElseThrow(() -> new ImportParameterException("Missing parameter: " + name));
+    }
+
+    /** Validate syntax without DNS; HttpHelper retains source policy enforcement for every page. */
+    private String collectionItemsUrl(String value) throws ImportParameterException {
+        try {
+            URI uri = new URI(value);
+            String path = uri.getPath();
+            if (!uri.isAbsolute()
+                    || !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                    || uri.getHost() == null
+                    || uri.getRawUserInfo() != null
+                    || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null
+                    || path == null
+                    || path.isBlank()
+                    || path.equals("/")) {
+                throw new URISyntaxException("", "Collection URL required");
+            }
+            String collection = value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+            if (collection.endsWith("/collections")) {
+                throw new URISyntaxException("", "Collection identifier required");
+            }
+            return collection.endsWith("/items") ? collection : collection + "/items";
+        } catch (URISyntaxException invalid) {
+            throw new ImportParameterException(
+                    "Valid HTTP(S) collection URL without query, fragment or credentials required.", invalid);
+        }
+    }
+
+    private void validateLiteralBbox(String value) throws ImportParameterException {
+        try {
+            String[] parts = value.split(",", -1);
+            if (parts.length != 4) {
+                throw new IllegalArgumentException();
+            }
+            double[] box = new double[4];
+            for (int i = 0; i < 4; i++) {
+                box[i] = Double.parseDouble(parts[i].trim());
+                if (!Double.isFinite(box[i])) {
+                    throw new IllegalArgumentException();
+                }
+            }
+            if (box[0] < -180 || box[2] > 180 || box[1] < -90 || box[3] > 90 || box[0] >= box[2] || box[1] >= box[3]) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException invalid) {
+            throw new ImportParameterException(
+                    "bbox requires four finite, ordered CRS84 coordinates (west,south,east,north).", invalid);
         }
     }
 
@@ -253,7 +351,7 @@ public class APIFeaturesRetriever extends AbstractDataSourceRetriever<InputStrea
         }
 
         Link getNextLink() {
-            if (links.size() > 0) {
+            if (links != null && !links.isEmpty()) {
                 for (Link link : links) {
                     if (Objects.equals(link.rel, "next") && Objects.equals(link.type, "application/geo+json")) {
                         return link;
