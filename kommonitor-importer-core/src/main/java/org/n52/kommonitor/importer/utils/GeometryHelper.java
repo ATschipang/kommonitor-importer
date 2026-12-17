@@ -28,7 +28,8 @@ import java.util.stream.Collectors;
 @Component
 public class GeometryHelper implements InitializingBean {
 
-    public static final String EPSG_4326 = "EPSG:4326";
+    private static final int WGS84_SRID = 4326;
+    public static final String EPSG_4326 = "EPSG:" + WGS84_SRID;
 
     private static CoordinateReferenceSystem DEFAULT_CRS;
 
@@ -43,7 +44,9 @@ public class GeometryHelper implements InitializingBean {
      */
     public Geometry reprojectGeomToWgs84(Geometry geom, CoordinateReferenceSystem sourceCrs)
             throws FactoryException, TransformException {
-        return reprojectGeom(geom, sourceCrs, DEFAULT_CRS);
+        Geometry normalized = reprojectGeom(geom, sourceCrs, DEFAULT_CRS);
+        normalized.setSRID(WGS84_SRID);
+        return normalized;
     }
 
     /**

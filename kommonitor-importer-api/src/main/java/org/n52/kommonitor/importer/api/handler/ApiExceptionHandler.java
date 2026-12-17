@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -99,32 +100,31 @@ public class ApiExceptionHandler {
         LOG.error("Data Management API client error: {}", ex.getMessage());
         LOG.debug("Data Management API client error", ex);
 
-        if (ex instanceof HttpServerErrorException serverError) {
-            String responseBodyAsString = serverError.getResponseBodyAsString();
-
-            String errorMessageFromManagementApi = "Error in KomMonitor Data Management API: ";
-
-            ObjectMapper mapper = new ObjectMapper();
+        if (ex instanceof RestClientResponseException managementError) {
+            String responseBody = managementError.getResponseBodyAsString();
             try {
-                JsonNode responseBodyAsJson = mapper.readTree(responseBodyAsString);
-
-                String labelValue = responseBodyAsJson.findValue("label").asText();
-                String messageValue = responseBodyAsJson.findValue("message").asText();
-
-                if (labelValue != null && messageValue != null) {
-                    errorMessageFromManagementApi = errorMessageFromManagementApi + labelValue + "; " + messageValue;
+                JsonNode error = new ObjectMapper().readTree(responseBody);
+                String type = error.path("type").asText("");
+                String message = error.path("message").asText("");
+                if (managementError.getStatusCode().value() == 503 && "OgcPublicationException".equals(type)) {
+                    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                            .body(ErrorFactory.getError(503, message));
                 }
-
-            } catch (JacksonException e) {
-                errorMessageFromManagementApi += responseBodyAsString;
+                if (managementError.getStatusCode().value() == 400 && "ApiException".equals(type)) {
+                    return ResponseEntity.badRequest().body(ErrorFactory.getError(400, message));
+                }
+                if (!message.isBlank()) {
+                    responseBody = error.path("label").asText(type) + "; " + message;
+                }
+            } catch (JacksonException ignored) {
+                // The management server or its proxy can also return a plain error body.
             }
-
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(ErrorFactory.getError(HttpStatus.INTERNAL_SERVER_ERROR.value(), errorMessageFromManagementApi));
-        } else {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(ErrorFactory.getError(HttpStatus.INTERNAL_SERVER_ERROR.value(), ex.getMessage()));
+            if (ex instanceof HttpServerErrorException) {
+                return ResponseEntity.internalServerError().body(ErrorFactory.getError(500,
+                        "Error in KomMonitor Data Management API: " + responseBody));
+            }
         }
+        return ResponseEntity.internalServerError().body(ErrorFactory.getError(500, ex.getMessage()));
     }
 
 }

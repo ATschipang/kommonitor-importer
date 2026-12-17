@@ -52,7 +52,7 @@ springdoc:
     oauth2RedirectUrl:  http://localhost:8087/swagger-ui/oauth2-redirect.html
     oauth:
       clientId: kommonitor-importer
-      clientSecret: ZQDi5kGATUhG67HdMYYUthhrsask2SjK
+      clientSecret: ${KOMMONITOR_SWAGGER_UI_SECURITY_SECRET:}
 
 # Set a proxy for external requests
 #proxy:

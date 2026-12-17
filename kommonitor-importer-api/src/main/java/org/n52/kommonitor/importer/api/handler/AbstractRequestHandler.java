@@ -74,10 +74,9 @@ public abstract class AbstractRequestHandler<T> {
         Optional<AbstractDataSourceRetriever<?>> retrieverOpt = retrieverRepository.getDataSourceRetriever(dataSourceDefinition.getType().name());
         Optional<AbstractConverter> converterOpt = converterRepository.getConverter(converterDefinition.getName());
         checkRequest(retrieverOpt, converterOpt, dataSourceDefinition, converterDefinition);
-        try {
-            LOG.info("Retrieving dataset from datasource: {}", dataSourceDefinition.getType());
-            LOG.debug("Datasource definition: {}", dataSourceDefinition);
-            Dataset<?> dataset = retrieverOpt.get().retrieveDataset(dataSourceDefinition);
+        LOG.info("Retrieving dataset from datasource: {}", dataSourceDefinition.getType());
+        LOG.debug("Datasource definition: {}", dataSourceDefinition);
+        try (Dataset<?> dataset = retrieverOpt.get().retrieveDataset(dataSourceDefinition)) {
 
             ImportResponseType importResponse = handleRequestForType(requestResourceType, converterOpt.get(), converterDefinition, dataset);
             importResponse.setErrors(monitor.getErrorMessages());

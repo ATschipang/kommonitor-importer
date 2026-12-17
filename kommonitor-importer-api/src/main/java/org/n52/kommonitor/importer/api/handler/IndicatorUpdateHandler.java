@@ -1,7 +1,7 @@
 package org.n52.kommonitor.importer.api.handler;
 
 import jakarta.validation.constraints.NotNull;
-import lombok.extern.java.Log;
+
 import org.n52.kommonitor.datamanagement.api.client.IndicatorsApi;
 import org.n52.kommonitor.importer.api.encoder.IndicatorEncoder;
 import org.n52.kommonitor.importer.calculator.IndicatorCalculator;
@@ -11,6 +11,7 @@ import org.n52.kommonitor.importer.entities.Dataset;
 import org.n52.kommonitor.importer.entities.IndicatorValue;
 import org.n52.kommonitor.importer.exceptions.ConverterException;
 import org.n52.kommonitor.importer.exceptions.ImportParameterException;
+import org.n52.kommonitor.importer.utils.EntityValidator;
 import org.n52.kommonitor.importer.utils.ImportMonitor;
 import org.n52.kommonitor.models.*;
 import org.slf4j.Logger;
@@ -60,11 +61,18 @@ public class IndicatorUpdateHandler extends AbstractRequestHandler<UpdateIndicat
             throws ConverterException, ImportParameterException, RestClientException {
         LOG.info("Converting dataset with converter: {}", converter.getName());
         LOG.debug("Converter definition: {}", converterDefinition);
+        EntityValidator.validateAggregations(
+                requestResourceType.getIndicatorId(),
+                requestResourceType.getIndicatorPutBody() == null
+                        ? null
+                        : requestResourceType.getIndicatorPutBody().getApplicableSpatialUnit(),
+                requestResourceType.getAggregations());
 
         ClassificationTypeEnum classificationType = this.getClassificationType(requestResourceType.getIndicatorId());
         if (classificationType == null) {
             LOG.warn("Indicator '{}' has no classification type defined. Assuming default '{}'.",
                     requestResourceType.getIndicatorId(), decoderConfig.getClassificationType());
+            classificationType = decoderConfig.getClassificationType();
         } else {
             decoderConfig.setClassificationType(classificationType);
         }
@@ -100,9 +108,6 @@ public class IndicatorUpdateHandler extends AbstractRequestHandler<UpdateIndicat
                 && !requestResourceType.getAggregations().isEmpty()) {
             requestResourceType.getAggregations().forEach(a -> {
                 String spatialRefKeyProp = a.getSpatialReferenceKeyProperty();
-                if (aggregatedIndicators.containsKey(spatialRefKeyProp)) {
-                    LOG.warn("Aggregation for spatial reference key '{}' already exists and will be overwritten.", spatialRefKeyProp);
-                }
                 keyPropSpatialUnitMap.put(spatialRefKeyProp, a.getIndicatorPutBody().getApplicableSpatialUnit());
                 List<IndicatorValue> aggregation = null;
                 try {
@@ -120,6 +125,7 @@ public class IndicatorUpdateHandler extends AbstractRequestHandler<UpdateIndicat
                 } catch (ImportParameterException e) {
                     LOG.error("Can not calculate aggregation for spatial unit with reference key property '{}'." +
                             " Aggregate function '{}' is not supported.", spatialRefKeyProp, a.getAggregateFunction());
+                    monitor.addFailedAggregation(a.getIndicatorPutBody().getApplicableSpatialUnit(), e.getMessage());
                 }
             });
         }
