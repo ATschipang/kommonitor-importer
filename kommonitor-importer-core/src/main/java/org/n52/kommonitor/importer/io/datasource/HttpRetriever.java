@@ -10,6 +10,7 @@ import java.util.Set;
 import org.n52.kommonitor.importer.entities.Dataset;
 import org.n52.kommonitor.importer.exceptions.DataSourceRetrieverException;
 import org.n52.kommonitor.importer.exceptions.ImportParameterException;
+import org.n52.kommonitor.importer.exceptions.WebSourceFetchException;
 import org.n52.kommonitor.importer.io.http.HttpHelper;
 import org.n52.kommonitor.models.DataSourceDefinitionType;
 import org.slf4j.Logger;
@@ -66,8 +67,8 @@ public class HttpRetriever extends AbstractDataSourceRetriever<InputStream> {
             byte[] response = httpHelper.executeHttpGetRequest(urlOpt.get());
             return new Dataset<>(new ByteArrayInputStream(response));
         } catch (IOException ex) {
-            LOG.debug(String.format("Failed retrieving dataset for datasource: %n%s", datasource), ex);
-            throw new DataSourceRetrieverException(String.format("Failed retrieving dataset from URL '%s'", urlOpt.get()), ex);
+            LOG.debug("Failed retrieving HTTP source.", ex);
+            throw new WebSourceFetchException("Failed retrieving HTTP source.", ex);
         }
     }
 }

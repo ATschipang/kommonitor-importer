@@ -8,7 +8,7 @@ import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
-import java.nio.file.Files;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
@@ -20,12 +20,17 @@ import java.util.stream.Collectors;
 
 import org.apache.hc.client5.http.auth.AuthScope;
 import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
+import org.apache.hc.client5.http.impl.DefaultHttpRequestRetryStrategy;
 import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider;
-import org.apache.hc.client5.http.impl.cache.CacheConfig;
-import org.apache.hc.client5.http.impl.cache.CachingHttpClientBuilder;
 import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner;
+import org.apache.hc.client5.http.protocol.HttpClientContext;
+import org.apache.hc.core5.http.HttpRequest;
+import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.Method;
+import org.apache.hc.core5.http.protocol.HttpContext;
 import org.n52.kommonitor.importer.io.http.HttpHelper;
+import org.n52.kommonitor.importer.io.http.HttpSourcePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,6 +62,23 @@ public class GlobalProxyConfig {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalProxyConfig.class);
 
+    private static final DefaultHttpRequestRetryStrategy READ_RETRIES = new DefaultHttpRequestRetryStrategy() {
+        @Override
+        protected boolean handleAsIdempotent(HttpRequest request) {
+            return Method.GET.isSame(request.getMethod())
+                    || Method.HEAD.isSame(request.getMethod())
+                    || Method.OPTIONS.isSame(request.getMethod())
+                    || Method.TRACE.isSame(request.getMethod());
+        }
+
+        @Override
+        public boolean retryRequest(HttpResponse response, int execCount, HttpContext context) {
+            // Apache's response retry also applies to buffered POST bodies unless the request is checked.
+            HttpRequest request = HttpClientContext.adapt(context).getRequest();
+            return request != null && handleAsIdempotent(request) && super.retryRequest(response, execCount, context);
+        }
+    };
+
     @Value("${proxy.host:#{null}}")
     private String proxyHost;
 
@@ -78,6 +100,9 @@ public class GlobalProxyConfig {
     @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri:#{null}}")
     private String issuerUri;
     
+    @Value("${kommonitor.importer.datamanagement-api-url:}")
+    private String dataManagementApiUrl;
+
     private Set<Pattern> nonProxyPatterns = Collections.emptySet();
     
     /**
@@ -167,7 +192,9 @@ public class GlobalProxyConfig {
                     @Override
                     protected PasswordAuthentication getPasswordAuthentication() {
                         // Explizite Prüfung: Nur für Proxies!
-                        if (getRequestorType() == RequestorType.PROXY) {
+                        if (getRequestorType() == RequestorType.PROXY
+                                && proxyHost.equalsIgnoreCase(getRequestingHost())
+                                && proxyPort == getRequestingPort()) {
                             return new PasswordAuthentication(proxyUser, proxyPassword.toCharArray());
                         }
                         return null; 
@@ -221,6 +248,8 @@ public class GlobalProxyConfig {
      * nonProxyHosts are respected automatically.
      */
     public void applyProxyToApacheBuilder(HttpClientBuilder builder) {
+        builder.disableRedirectHandling();
+        builder.setRetryStrategy(READ_RETRIES);
         builder.setRoutePlanner(new SystemDefaultRoutePlanner(null, ProxySelector.getDefault()));
         if (isProxyConfigured() && hasProxyCredentials()) {
             BasicCredentialsProvider creds = new BasicCredentialsProvider();
@@ -233,18 +262,47 @@ public class GlobalProxyConfig {
     }
 
     @Bean
-    public HttpHelper httpHelper() throws IOException {
-        CacheConfig cacheConfig = CacheConfig.custom()
-                .setMaxCacheEntries(100)
-                .setMaxObjectSize(50000)
-                .build();
-        CachingHttpClientBuilder builder = CachingHttpClientBuilder.create()
-                .setCacheConfig(cacheConfig)
-                .setCacheDir(Files.createTempFile("kommonitor_httphelper", "cache").toFile());
-        applyProxyToApacheBuilder(builder);
-        log.info("HttpHelper: {} proxy for Apache HttpClient.",
-                isProxyConfigured() ? "Configured " + proxyHost + ":" + proxyPort + " as" : "No");
-        return new HttpHelper(builder.build());
+    public HttpHelper httpHelper(HttpSourcePolicy policy) throws IOException {
+        HttpClientBuilder builder = HttpHelper.getHttpClientBuilder(policy);
+        if (policy.isRestricted()) {
+            // Source DNS validation must resolve the address used by the actual connection.
+            // A remote proxy could resolve a different private address, so restricted sources use direct routes.
+            log.info("HttpHelper: restricted sources use direct routes.");
+        } else {
+            applyProxyToApacheBuilder(builder);
+            log.info("HttpHelper: {} proxy for Apache HttpClient.",
+                    isProxyConfigured() ? "Configured " + proxyHost + ":" + proxyPort + " as" : "No");
+        }
+        return new HttpHelper(builder.build(), policy);
+    }
+
+    private boolean acceptsBearer(URI target) {
+        if (dataManagementApiUrl == null || dataManagementApiUrl.isBlank() || target.getRawUserInfo() != null) {
+            return false;
+        }
+        try {
+            URI base = URI.create(dataManagementApiUrl);
+            int targetPort = target.getPort() >= 0
+                    ? target.getPort()
+                    : ("https".equalsIgnoreCase(target.getScheme()) ? 443 : 80);
+            int basePort = base.getPort() >= 0
+                    ? base.getPort()
+                    : ("https".equalsIgnoreCase(base.getScheme()) ? 443 : 80);
+            if (base.getHost() == null
+                    || !base.getHost().equalsIgnoreCase(target.getHost())
+                    || !base.getScheme().equalsIgnoreCase(target.getScheme())
+                    || targetPort != basePort) {
+                return false;
+            }
+            String path = new URI(null, null, target.getPath(), null).normalize().getPath();
+            String prefix = new URI(null, null, base.getPath(), null)
+                    .normalize()
+                    .getPath()
+                    .replaceAll("/+$", "");
+            return path.equals(prefix) || path.startsWith(prefix + "/");
+        } catch (IllegalArgumentException | URISyntaxException ex) {
+            return false;
+        }
     }
 
     @Bean
@@ -267,19 +325,11 @@ public class GlobalProxyConfig {
                 .additionalInterceptors((request, body, execution) -> {
                     String host = request.getURI().getHost();
 
-                    // A) Bearer Token Propagation (Immer, falls Auth vorhanden)
+                    // Propagate the caller token only to the configured management API.
                     Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-                    if (auth instanceof JwtAuthenticationToken jwt) {
+                    if (auth instanceof JwtAuthenticationToken jwt && acceptsBearer(request.getURI())) {
                         request.getHeaders().setBearerAuth(jwt.getToken().getTokenValue());
                         log.debug("Propagated Bearer Token to host: {}", host);
-                    }
-
-                    // B) Manuelle Proxy-Auth (Nur wenn extern + Proxy konfiguriert + Credentials vorhanden)
-                    if (isProxyConfigured() && !isInternal(host) && hasProxyCredentials()) {
-                        String authStr = proxyUser + ":" + (proxyPassword != null ? proxyPassword : "");
-                        String encodedAuth = java.util.Base64.getEncoder().encodeToString(authStr.getBytes());
-                        request.getHeaders().set("Proxy-Authorization", "Basic " + encodedAuth);
-                        log.debug("Added Proxy-Authorization header for external host: {}", host);
                     }
 
                     return execution.execute(request, body);
